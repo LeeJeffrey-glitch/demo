@@ -1,0 +1,201 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Mall Demo — Leaflet + Airtable</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css"/>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.css"/>
+  <style>
+    body{margin:0;font-family:Inter,Arial,Helvetica,sans-serif;background:#f6f7fb}
+    header{padding:12px;background:#0b3b5c;color:#fff;display:flex;gap:8px;align-items:center}
+    .logo{font-weight:700}
+    #map{height:68vh}
+    .feed{padding:8px;max-height:30vh;overflow:auto;background:#fff}
+    .card{border-bottom:1px solid #eee;padding:8px}
+    .btn{display:inline-block;padding:6px 10px;border-radius:6px;background:#0b84ff;color:#fff;text-decoration:none;font-size:13px}
+    input.search{flex:1;padding:8px;border-radius:6px;border:1px solid #ddd}
+    .container{max-width:1100px;margin:12px auto}
+  </style>
+</head>
+<body>
+  <header>
+    <div class="logo">YourOpenMall</div>
+    <input id="search" class="search" placeholder="搜尋地點或商場..." />
+    <button id="locBtn" class="btn">定位我</button>
+  </header>
+
+  <div class="container">
+    <div id="map"></div>
+    <div class="feed" id="feed"></div>
+  </div>
+
+  <!-- libs -->
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+  <script src="https://unpkg.com/leaflet-routing-machine/dist/leaflet-routing-machine.js"></script>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet-geosearch/dist/geosearch.css"/>
+  <script src="https://unpkg.com/leaflet-geosearch/dist/geosearch.umd.js"></script>
+
+  <script>
+  // ======= 配置区：替换下面的值为你的 Airtable 值（短期 demo 可直接填） =======
+  const AIRTABLE_BASE_ID = 'REPLACE_WITH_BASE_ID';
+  const AIRTABLE_API_KEY = 'REPLACE_WITH_API_KEY';
+  const AIRTABLE_TABLE = 'Events'; // table 名
+  // =============================================================================
+
+  // 预设示例数据（当 Airtable key 未配置时会用到）
+  const demoEvents = [
+    {id:1, title:'Starbucks 20% OFF', merchant:'Starbucks Pavilion', lat:3.1499, lng:101.7129, desc:'限時折扣，出示此頁面', img:''},
+    {id:2, title:'Uniqlo B1G1', merchant:'Uniqlo 1 Utama', lat:3.1715, lng:101.6869, desc:'只限今日', img:''},
+    {id:3, title:'Mid Valley Sale', merchant:'Mid Valley', lat:3.1178, lng:101.6776, desc:'周末特賣', img:''}
+  ];
+
+  // 初始化地圖
+  const map = L.map('map', {zoomControl:false}).setView([3.15, 101.71], 12);
+  L.control.zoom({position:'bottomright'}).addTo(map);
+
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  const markers = L.markerClusterGroup();
+
+  // 小工具：create icon
+  function makeIcon(text){
+    return L.divIcon({
+      html:`<div style="background:#0b84ff;color:#fff;padding:6px 8px;border-radius:8px;font-size:12px">${text}</div>`,
+      className:'',
+      iconSize:[80,36]
+    });
+  }
+
+  // render events -> markers + feed
+  function renderEvents(events){
+    markers.clearLayers();
+    document.getElementById('feed').innerHTML = '';
+    events.forEach(e=>{
+      const marker = L.marker([e.lat, e.lng], {icon: makeIcon('🏷️')});
+      const popup = `
+        <div style="width:240px">
+          <strong style="font-size:14px">${e.title}</strong><br/>
+          <small>${e.merchant || ''}</small>
+          ${e.img ? `<div style="margin-top:6px"><img src="${e.img}" style="width:100%;height:90px;object-fit:cover;border-radius:6px"/></div>` : ''}
+          <p style="margin:6px 0">${e.desc || ''}</p>
+          <div style="display:flex;gap:6px">
+            <a class="btn" href="#" onclick="startRoute(${e.lat},${e.lng});return false">導航到此</a>
+            <a class="btn" href="#" style="background:#27ae60" onclick="claimPromo('${e.id}');return false">領券</a>
+          </div>
+        </div>`;
+      marker.bindPopup(popup, {minWidth:240});
+      markers.addLayer(marker);
+
+      // feed
+      const div = document.createElement('div');
+      div.className = 'card';
+      div.innerHTML = `<b>${e.title}</b> — ${e.merchant || ''}<br/><small>${(e.start||'')} ${(e.end||'')}</small>
+        <div style="margin-top:6px"><a href="#" onclick="map.setView([${e.lat},${e.lng}],17);return false">定位</a> • <a href="#" onclick="startRoute(${e.lat},${e.lng});return false">導航</a></div>`;
+      document.getElementById('feed').appendChild(div);
+    });
+    map.addLayer(markers);
+  }
+
+  // 从 Airtable 拉数据（若配置了 key）
+  async function loadEventsFromAirtable(){
+    if (!AIRTABLE_BASE_ID || !AIRTABLE_API_KEY || AIRTABLE_BASE_ID.includes('REPLACE') || AIRTABLE_API_KEY.includes('REPLACE')) {
+      console.log('Airtable key 未配置，使用 demo 数据');
+      renderEvents(demoEvents);
+      return;
+    }
+    try {
+      const url = `https://api.airtable.com/v0/${AIRTABLE_BASE_ID}/${encodeURIComponent(AIRTABLE_TABLE)}?pageSize=100&view=Grid%20view`;
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${AIRTABLE_API_KEY}` }});
+      const j = await res.json();
+      if (!j.records) throw new Error('no records');
+      const evs = j.records.map(r => {
+        const f = r.fields || {};
+        const lat = parseFloat(f.Lat) || (f.Location && f.Location[0] && f.Location[0].latitude) || null;
+        const lng = parseFloat(f.Lng) || (f.Location && f.Location[0] && f.Location[0].longitude) || null;
+        let img = '';
+        if (f.Image && Array.isArray(f.Image) && f.Image[0]) img = f.Image[0].url;
+        return {
+          id: r.id,
+          title: f.Title || f.Name || 'Untitled',
+          merchant: f.Merchant || '',
+          lat: lat,
+          lng: lng,
+          desc: f.Description || '',
+          img: img,
+          start: f.Start || '',
+          end: f.End || ''
+        };
+      }).filter(x => x.lat && x.lng);
+      renderEvents(evs);
+    } catch (e) {
+      console.error('Airtable load error', e);
+      renderEvents(demoEvents);
+    }
+  }
+
+  // 搜索（Leaflet-Geosearch using OSM Nominatim）
+  const provider = new GeoSearch.OpenStreetMapProvider();
+  const searchControl = new GeoSearch.GeoSearchControl({
+    provider: provider,
+    style: 'bar',
+    showMarker: false,
+    keepResult:true,
+    searchLabel: '搜尋地點...'
+  });
+  map.addControl(searchControl);
+  window.addEventListener('geosearch/showlocation', e=>{
+    const loc = e.detail.location;
+    map.setView([loc.y, loc.x], 16);
+  });
+
+  // 定位按鈕
+  document.getElementById('locBtn').addEventListener('click', async ()=>{
+    if (!navigator.geolocation) return alert('此裝置不支援定位');
+    navigator.geolocation.getCurrentPosition(pos=>{
+      const lat = pos.coords.latitude, lng = pos.coords.longitude;
+      L.circle([lat,lng], {radius:20, color:'#0b84ff', fillOpacity:0.2}).addTo(map);
+      map.setView([lat,lng], 16);
+    }, err=>{ alert('定位被拒或失敗'); });
+  });
+
+  // Routing（使用 OSRM 公共服務，仅作 demo）
+  let routeControl = null;
+  function startRoute(destLat, destLng){
+    if (routeControl){ map.removeControl(routeControl); routeControl = null; }
+    if (navigator.geolocation){
+      navigator.geolocation.getCurrentPosition(position=>{
+        const sLat = position.coords.latitude, sLng = position.coords.longitude;
+        routeControl = L.Routing.control({
+          waypoints: [L.latLng(sLat, sLng), L.latLng(destLat, destLng)],
+          router: L.Routing.osrmv1({serviceUrl: 'https://router.project-osrm.org/route/v1'}),
+          createMarker: (i, wp) => L.marker(wp.latLng, {icon: makeIcon(i===0?'你':'目標')})
+        }).addTo(map);
+      }, error=>{
+        alert('無法取得定位，請允許定位或手動點選起點');
+      });
+    } else {
+      alert('此裝置不支援定位');
+    }
+  }
+
+  // 領券 demo（埋點）
+  function claimPromo(id){
+    console.log('claim', id);
+    alert('已領券（Demo）');
+    // 範例：發送埋點
+    fetch('https://httpbin.org/post', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({event:'claim',id:id,ts:Date.now()})});
+  }
+
+  // 初始載入
+  loadEventsFromAirtable();
+
+  </script>
+</body>
+</html>
